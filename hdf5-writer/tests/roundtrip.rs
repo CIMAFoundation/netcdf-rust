@@ -398,24 +398,33 @@ fn writes_enhanced_datatype_messages() {
 
 #[test]
 fn writes_vlen_string_dataset_backed_by_global_heap() {
+    let names = ["alpha", "Città", ""];
     let plan = Hdf5Builder::new()
-        .dataset(
-            DatasetBuilder::vlen_string_data("names", vec![3], &["alpha", "beta", "gamma"])
-                .unwrap(),
-        )
+        .dataset(DatasetBuilder::vlen_string_data("names", vec![3], &names).unwrap())
         .into_plan()
         .unwrap();
-
-    let cursor = Hdf5Writer::new(Cursor::new(Vec::new()), WriteOptions::default())
-        .finish(plan)
-        .unwrap();
-    let bytes = cursor.into_inner();
+    let bytes = plan.encode(WriteOptions::default()).unwrap();
 
     let file = Hdf5File::from_bytes(&bytes).unwrap();
-    assert_eq!(
-        file.dataset("/names").unwrap().read_strings().unwrap(),
-        vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()]
-    );
+    let dataset = file.dataset("/names").unwrap();
+    assert_eq!(dataset.read_strings().unwrap(), names);
+
+    let data = dataset.read_raw_bytes().unwrap();
+    assert_eq!(data.len(), names.len() * 16);
+    for (name, reference) in names.iter().zip(data.chunks_exact(16)) {
+        let length = u32::from_le_bytes(reference[0..4].try_into().unwrap()) as usize;
+        assert_eq!(length, name.len());
+        let address = u64::from_le_bytes(reference[4..12].try_into().unwrap());
+        let index = u32::from_le_bytes(reference[12..16].try_into().unwrap()) as u16;
+        let heap = hdf5_reader::global_heap::GlobalHeapCollection::parse_at_storage(
+            file.storage(),
+            address,
+            file.superblock().offset_size,
+            file.superblock().length_size,
+        )
+        .unwrap();
+        assert_eq!(heap.get_object(index).unwrap().data, name.as_bytes());
+    }
 }
 
 #[test]
@@ -1394,7 +1403,7 @@ fn assert_vlen_strings_span_collections(count: usize, collections: usize) {
     for element in [0, 65_533, 65_534, count - 1] {
         let reference = &raw[element * reference_size..][..reference_size];
         let value = dataset.resolve_vlen_reference_bytes(reference, 1).unwrap();
-        assert_eq!(value, format!("s{element}\0").into_bytes());
+        assert_eq!(value, format!("s{element}").into_bytes());
     }
 }
 
@@ -1431,7 +1440,7 @@ fn attributes_and_datasets_share_the_split_global_heap() {
     let last = &raw[65_534 * reference_size..][..reference_size];
     assert_eq!(
         dataset.resolve_vlen_reference_bytes(last, 1).unwrap(),
-        b"d65534\0"
+        b"d65534"
     );
     assert_eq!(
         dataset.attribute("note").unwrap().read_strings().unwrap(),

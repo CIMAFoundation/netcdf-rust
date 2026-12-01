@@ -2343,22 +2343,16 @@ fn vlen_string_heap_references(
 ) -> Result<Vec<VLenHeapReference>> {
     let mut refs = Vec::with_capacity(values.len());
     for value in values {
-        // The stored object is the string plus a NUL terminator.
-        let sequence_len = value
-            .len()
-            .checked_add(1)
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or_else(|| {
-                Error::UnsupportedFeature(format!(
-                    "'{context}' variable-length string exceeds u32 capacity"
-                ))
-            })?;
+        // Match libhdf5: the heap object stores only the string bytes.
+        let sequence_len = u32::try_from(value.len()).map_err(|_| {
+            Error::UnsupportedFeature(format!(
+                "'{context}' variable-length string exceeds u32 capacity"
+            ))
+        })?;
         let heap_object = match heap_objects.as_deref_mut() {
             Some(heap) => {
                 let heap_object = next_heap_object(heap)?;
-                let mut data = Vec::with_capacity(value.len() + 1);
-                data.extend_from_slice(value.as_bytes());
-                data.push(0);
+                let data = value.as_bytes().to_vec();
                 heap.push(GlobalHeapObjectPlan {
                     reference_count: 1,
                     data,
